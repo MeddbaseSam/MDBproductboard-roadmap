@@ -61,7 +61,7 @@ async function fetchAllPages(firstPath, onProgress, label) {
 // Find a custom field ID by name (case-insensitive)
 async function findCustomFieldId(fieldName) {
   try {
-    const types = ["text", "number", "dropdown", "textarea", "custom-description"];
+    const types = ["text", "number", "dropdown", "multi-dropdown", "member", "custom-description"];
     for (const type of types) {
       const res = await pbFetch(`/hierarchy-entities/custom-fields?type=${type}`);
       const fields = res.data ?? [];
