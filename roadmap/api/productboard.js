@@ -4,8 +4,9 @@
  * Forwards requests to the ProductBoard API v1/v2 using the token
  * stored in Vercel environment variables.
  *
- * Usage: GET /api/productboard?path=/features
- * The path param should be the full PB API path including query string.
+ * Usage: GET /api/productboard?path=%2Ffeatures%3FcustomField.id%3Dxxx
+ * The path param must be fully encoded — we extract it from the raw URL
+ * to avoid Vercel splitting on nested ? characters.
  */
 
 const https = require("https");
@@ -22,9 +23,22 @@ module.exports = async (req, res) => {
   const apiToken = process.env.PRODUCTBOARD_API_TOKEN;
   if (!apiToken) { res.status(500).json({ error: "PRODUCTBOARD_API_TOKEN is not configured." }); return; }
 
-  // Vercel automatically decodes query params — re-encode for forwarding
-  const pbPath = req.query.path;
-  if (!pbPath) { res.status(400).json({ error: "Missing required query param: path" }); return; }
+  // Extract the path param from the raw URL to preserve encoded ? and & chars
+  // req.url looks like: /api/productboard?path=%2Ffeatures%3Flimit%3D100
+  const rawUrl = req.url || "";
+  const pathMatch = rawUrl.match(/[?&]path=([^&]*)/);
+  if (!pathMatch) {
+    res.status(400).json({ error: "Missing required query param: path" });
+    return;
+  }
+
+  // Decode once — this gives us the PB path with its own ? and & intact
+  const pbPath = decodeURIComponent(pathMatch[1]);
+
+  if (!pbPath) {
+    res.status(400).json({ error: "Empty path param" });
+    return;
+  }
 
   console.log(`Proxying: GET https://${PB_API_HOST}${pbPath}`);
 
