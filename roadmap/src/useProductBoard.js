@@ -94,12 +94,16 @@ async function fetchCustomFieldValues(fieldId, label) {
     for (const item of items) {
       const featureId = item.hierarchyEntity?.id;
       if (!featureId) continue;
-      // value can be a plain string (text fields) or { id, label } (dropdown fields)
+      // value can be:
+      //   - plain string (text, custom-description fields) — may contain HTML tags
+      //   - { id, label } object (dropdown fields)
       const raw = item.value ?? null;
-      const val = raw?.label ?? (typeof raw === "string" ? raw : null) ?? item.option?.label ?? null;
-      if (val !== null && val !== undefined && String(val).trim()) {
-        map[featureId] = String(val).trim();
+      let val = raw?.label ?? (typeof raw === "string" ? raw : null) ?? item.option?.label ?? null;
+      if (val) {
+        // Strip HTML tags for rich text / custom-description fields
+        val = val.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
       }
+      if (val) map[featureId] = val;
     }
     console.log(`Loaded ${Object.keys(map).length} ${label} values`);
     return map;
