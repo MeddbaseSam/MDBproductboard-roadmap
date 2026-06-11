@@ -489,11 +489,24 @@ function RoadmapBoard({ releases, features, objectives, onReload }) {
     catch (_) { return []; }
   });
   const [showClientFacingFilter, setShowClientFacingFilter] = useState(false);
+  const [selectedTeams, setSelectedTeams] = useState(() => {
+    try { return JSON.parse(localStorage.getItem("pb_selected_teams") || "[]"); }
+    catch (_) { return []; }
+  });
+  const [showTeamFilter, setShowTeamFilter] = useState(false);
 
   const toggleClientFacing = (val) => {
     setClientFacingFilter((prev) => {
       const next = prev.includes(val) ? prev.filter((v) => v !== val) : [...prev, val];
       try { localStorage.setItem("pb_client_facing", JSON.stringify(next)); } catch (_) {}
+      return next;
+    });
+  };
+
+  const toggleTeam = (teamName) => {
+    setSelectedTeams((prev) => {
+      const next = prev.includes(teamName) ? prev.filter((t) => t !== teamName) : [...prev, teamName];
+      try { localStorage.setItem("pb_selected_teams", JSON.stringify(next)); } catch (_) {}
       return next;
     });
   };
@@ -516,6 +529,19 @@ function RoadmapBoard({ releases, features, objectives, onReload }) {
       if (f.status?.name) seen.add(f.status.name);
     }
     return [...seen].sort();
+  }, [features]);
+
+  // Collect all unique teams from features for the filter UI
+  const allTeams = useMemo(() => {
+    const seen = new Set();
+    for (const f of features) {
+      seen.add(f._team ?? "No team");
+    }
+    return [...seen].sort((a, b) => {
+      if (a === "No team") return 1;
+      if (b === "No team") return -1;
+      return a.localeCompare(b);
+    });
   }, [features]);
 
   // On first load, if no saved filter exists, hide everything not in DEFAULT_VISIBLE_STATUSES
@@ -583,6 +609,11 @@ function RoadmapBoard({ releases, features, objectives, onReload }) {
         );
         if (!matches) continue;
       }
+      // Apply team filter — show only features assigned to selected teams
+      if (selectedTeams.length > 0) {
+        const team = f._team ?? "No team";
+        if (!selectedTeams.includes(team)) continue;
+      }
       const releaseInfo = f._releaseId ? releaseHorizonMap[f._releaseId] : null;
       if (releaseInfo) {
         grouped[releaseInfo.horizon].features.push(f);
@@ -603,7 +634,7 @@ function RoadmapBoard({ releases, features, objectives, onReload }) {
     }
 
     return { grouped, unmapped };
-  }, [features, releaseHorizonMap, hiddenStatuses, selectedObjectives, activeHiddenStatuses, clientFacingFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [features, releaseHorizonMap, hiddenStatuses, selectedObjectives, activeHiddenStatuses, clientFacingFilter, selectedTeams]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const totalFeatures = HORIZONS.reduce((n, h) => n + grouped[h].features.length, 0);
 
@@ -738,6 +769,37 @@ function RoadmapBoard({ releases, features, objectives, onReload }) {
                     className="btn btn-sm"
                     style={{ width: "100%", marginTop: 8 }}
                     onClick={() => { setClientFacingFilter([]); try { localStorage.removeItem("pb_client_facing"); } catch(_){} }}
+                  >
+                    Show all
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="status-filter-wrap">
+            <button className="btn btn-sm" onClick={() => setShowTeamFilter((v) => !v)}>
+              Team {selectedTeams.length > 0 ? `(${selectedTeams.length})` : "filter"}
+            </button>
+            {showTeamFilter && (
+              <div className="status-filter-dropdown">
+                <div style={{ fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--text-muted)", marginBottom: 8 }}>
+                  Filter by team
+                </div>
+                {allTeams.map((team) => (
+                  <label key={team} className="status-filter-item">
+                    <input
+                      type="checkbox"
+                      checked={selectedTeams.includes(team)}
+                      onChange={() => toggleTeam(team)}
+                    />
+                    <span style={{ fontSize: 12 }}>{team}</span>
+                  </label>
+                ))}
+                {selectedTeams.length > 0 && (
+                  <button
+                    className="btn btn-sm"
+                    style={{ width: "100%", marginTop: 8 }}
+                    onClick={() => { setSelectedTeams([]); try { localStorage.removeItem("pb_selected_teams"); } catch(_){} }}
                   >
                     Show all
                   </button>
