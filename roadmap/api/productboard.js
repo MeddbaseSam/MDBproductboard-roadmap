@@ -1,10 +1,10 @@
 /**
  * api/productboard.js — Vercel Serverless Proxy
  *
- * Forwards requests to the ProductBoard API v1/v2 using the token
+ * Forwards requests to the ProductBoard API v2 using the token
  * stored in Vercel environment variables.
  *
- * Usage: GET /api/productboard?path=%2Ffeatures%3FcustomField.id%3Dxxx
+ * Usage: GET /api/productboard?path=%2Fv2%2Fentities%3Ftype%5B%5D%3Dfeature
  * The path param must be fully encoded — we extract it from the raw URL
  * to avoid Vercel splitting on nested ? characters.
  */
@@ -40,9 +40,9 @@ module.exports = async (req, res) => {
     return;
   }
 
-  // Allow ?xv=2 on the proxy URL to switch the API version (for testing v2)
+  // Allow ?xv=1 on the proxy URL to downgrade to v1 (for debugging only — v1 sunsets 2026-07-08)
   const xvMatch = rawUrl.match(/[?&]xv=(\d+)/);
-  const pbVersion = xvMatch ? xvMatch[1] : "1";
+  const pbVersion = xvMatch ? xvMatch[1] : "2";
 
   console.log(`Proxying: GET https://${PB_API_HOST}${pbPath} (X-Version: ${pbVersion})`);
 

@@ -1,15 +1,22 @@
 /**
  * useProductBoard.js
  *
- * Uses ProductBoard API v1 throughout.
+ * Uses ProductBoard API v2.
  *
- * Component (team) assignment:
- *  - Features of type "feature" have parent.component.id directly
- *  - Features of type "subfeature" have parent.feature.id
- *    → look up that parent feature to get its parent.component.id
+ * All feature data is returned in a single paginated call with fields[]=all:
+ *  - fields.name, fields.status, fields.archived, fields.teams (inline)
+ *  - fields.<uuid>  for custom fields (CVP, Client Facing)
+ *  - relationships.data[] for release and objective links
+ *
+ * No separate calls needed for component maps, release assignments, or
+ * per-objective feature links — all inline on the entity.
  */
 
 import { useState, useCallback } from "react";
+
+// Custom field IDs — from GET /v2/entities/configurations/feature
+const CVP_FIELD_ID = "dded54f3-1f7e-4441-a53a-5f8fe5aed578";
+const CLIENT_FACING_FIELD_ID = "cc1a2c76-c9ef-44d0-9a01-5fe2b92b9263";
 
 // ─── Generic fetch via proxy ──────────────────────────────────────────────────
 
@@ -38,8 +45,7 @@ async function fetchAllPages(firstPath, onProgress, label) {
   while (nextPath) {
     if (onProgress) onProgress(`Fetching ${label} (page ${page})...`);
     const response = await pbFetch(nextPath);
-    const data = response.data ?? [];
-    items.push(...data);
+    items.push(...(response.data ?? []));
 
     const next = response.links?.next;
     if (next) {
@@ -56,207 +62,78 @@ async function fetchAllPages(firstPath, onProgress, label) {
   return items;
 }
 
-// ─── Custom field helpers ─────────────────────────────────────────────────────
-
-// Find a custom field ID by name (case-insensitive)
-async function findCustomFieldId(fieldName) {
-  try {
-    const types = ["text", "number", "dropdown", "multi-dropdown", "member", "custom-description"];
-    for (const type of types) {
-      const res = await pbFetch(`/hierarchy-entities/custom-fields?type=${type}`);
-      const fields = res.data ?? [];
-      const match = fields.find(
-        (f) => f.name?.toLowerCase().trim() === fieldName.toLowerCase().trim()
-      );
-      if (match) {
-        console.log(`Found field "${fieldName}": ${match.id} (type: ${type})`);
-        return match.id;
-      }
-    }
-    console.warn(`Custom field "${fieldName}" not found`);
-    return null;
-  } catch (e) {
-    console.warn(`Could not fetch custom fields: ${e.message}`);
-    return null;
-  }
-}
-
-// Fetch all values for a custom field, returns { [featureId]: value }
-async function fetchCustomFieldValues(fieldId, label) {
-  if (!fieldId) return {};
-  try {
-    const items = await fetchAllPages(
-      `/hierarchy-entities/custom-fields-values?customField.id=${fieldId}`,
-      null,
-      `${label} values`
-    );
-    const map = {};
-    for (const item of items) {
-      const featureId = item.hierarchyEntity?.id;
-      if (!featureId) continue;
-      // value can be:
-      //   - plain string (text, custom-description fields) — may contain HTML tags
-      //   - { id, label } object (dropdown fields)
-      const raw = item.value ?? null;
-      let val = raw?.label ?? (typeof raw === "string" ? raw : null) ?? item.option?.label ?? null;
-      if (val) {
-        // Strip HTML tags for rich text / custom-description fields
-        val = val.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-      }
-      if (val) map[featureId] = val;
-    }
-    console.log(`Loaded ${Object.keys(map).length} ${label} values`);
-    return map;
-  } catch (e) {
-    console.warn(`Could not fetch ${label} values: ${e.message}`);
-    return {};
-  }
-}
-
-// ─── Objective map ───────────────────────────────────────────────────────────
-
-async function fetchObjectiveFeatureMap() {
-  // Returns { [featureId]: [objectiveName, ...] }
-  // and { objectives: [{id, name}] }
-  try {
-    const objectives = await fetchAllPages("/objectives", null, "objectives");
-    console.log(`Found ${objectives.length} objectives`);
-
-    const featureObjectiveMap = {}; // featureId -> Set of objective names
-    for (const obj of objectives) {
-      const links = await fetchAllPages(
-        `/objectives/${obj.id}/links/features`,
-        null,
-        `objective links`
-      );
-      for (const link of links) {
-        const featureId = link.feature?.id ?? link.id;
-        if (!featureId) continue;
-        if (!featureObjectiveMap[featureId]) featureObjectiveMap[featureId] = new Set();
-        featureObjectiveMap[featureId].add(obj.name);
-      }
-    }
-
-    // Convert Sets to arrays
-    const map = {};
-    for (const [fId, nameSet] of Object.entries(featureObjectiveMap)) {
-      map[fId] = [...nameSet];
-    }
-    console.log(`Mapped objectives for ${Object.keys(map).length} features`);
-    return { featureObjectiveMap: map, objectives };
-  } catch (e) {
-    console.warn("Could not fetch objectives:", e.message);
-    return { featureObjectiveMap: {}, objectives: [] };
-  }
-}
-
-// ─── Component map ────────────────────────────────────────────────────────────
-
-async function fetchComponentMap() {
-  // Returns { [componentId]: componentName }
-  try {
-    const components = await fetchAllPages("/components", null, "components");
-    const map = {};
-    for (const c of components) {
-      map[c.id] = c.name;
-    }
-    console.log(`Loaded ${components.length} components`);
-    return map;
-  } catch (e) {
-    console.warn("Could not fetch components:", e.message);
-    return {};
-  }
-}
-
-// ─── Build featureId -> componentName ────────────────────────────────────────
-//
-// In v1:
-//  - type="feature"    → parent.component.id  (direct)
-//  - type="subfeature" → parent.feature.id    (need to look up parent)
-
-function buildTeamMap(features, componentMap) {
-  // First pass: map featureId -> componentId for top-level features
-  const featureComponentMap = {}; // featureId -> componentId
-
-  for (const f of features) {
-    if (f.type === "feature" && f.parent?.component?.id) {
-      featureComponentMap[f.id] = f.parent.component.id;
-    }
-  }
-
-  // Second pass: resolve subfeatures via their parent feature
-  for (const f of features) {
-    if (f.type === "subfeature" && f.parent?.feature?.id) {
-      const parentComponentId = featureComponentMap[f.parent.feature.id];
-      if (parentComponentId) {
-        featureComponentMap[f.id] = parentComponentId;
-      }
-    }
-  }
-
-  // Convert componentId -> componentName
-  const teamMap = {}; // featureId -> componentName
-  for (const [featureId, componentId] of Object.entries(featureComponentMap)) {
-    const componentName = componentMap[componentId];
-    if (componentName) teamMap[featureId] = componentName;
-  }
-
-  console.log(`Resolved teams for ${Object.keys(teamMap).length} of ${features.length} features`);
-  return teamMap;
-}
-
 // ─── Main load ────────────────────────────────────────────────────────────────
 
 async function loadAll(onProgress) {
-  onProgress("Loading releases and field definitions...");
+  onProgress("Loading releases, features, and objectives...");
 
-  const [releases, cvpFieldId, clientFacingFieldId, componentMap, { featureObjectiveMap, objectives }] = await Promise.all([
-    fetchAllPages("/releases", null, "releases"),
-    findCustomFieldId("customer value prop"),
-    findCustomFieldId("client facing"),
-    fetchComponentMap(),
-    fetchObjectiveFeatureMap(),
+  const [rawReleases, rawFeatures, rawObjectives] = await Promise.all([
+    fetchAllPages("/v2/entities?type[]=release", null, "releases"),
+    fetchAllPages("/v2/entities?type[]=feature&type[]=subfeature&fields[]=all", onProgress, "features"),
+    fetchAllPages("/v2/entities?type[]=objective", null, "objectives"),
   ]);
 
-  const [features, assignments] = await Promise.all([
-    fetchAllPages("/features", onProgress, "features"),
-    fetchAllPages("/feature-release-assignments", null, "release assignments"),
-  ]);
-
-  onProgress("Loading custom field values...");
-  const [cvpMap, clientFacingMap] = await Promise.all([
-    fetchCustomFieldValues(cvpFieldId, "Customer Value Prop"),
-    fetchCustomFieldValues(clientFacingFieldId, "Client facing"),
-  ]);
-
-  // Build featureId -> releaseId map
-  const featureReleaseMap = {};
-  for (const a of assignments) {
-    const featureId = a.feature?.id ?? a.featureId;
-    const releaseId = a.release?.id ?? a.releaseId;
-    if (featureId && releaseId) featureReleaseMap[featureId] = releaseId;
+  // Build objective id → name map for enriching features
+  const objectiveNameMap = {};
+  for (const obj of rawObjectives) {
+    if (obj.fields?.name) objectiveNameMap[obj.id] = obj.fields.name;
   }
 
-  // Build featureId -> componentName (team) map from parent chain
-  onProgress("Resolving component assignments...");
-  const teamMap = buildTeamMap(features, componentMap);
+  // Objectives list for the filter UI
+  const objectives = rawObjectives
+    .map(obj => ({ id: obj.id, name: obj.fields?.name ?? "" }))
+    .filter(obj => obj.name);
 
-  const enriched = features.map((f) => ({
-    ...f,
-    _releaseId: featureReleaseMap[f.id] ?? null,
-    _cvp: cvpMap[f.id] ?? null,
-    _team: teamMap[f.id] ?? null,
-    _objectives: featureObjectiveMap[f.id] ?? [],
-    _clientFacing: clientFacingMap[f.id] ?? null,
-  }));
+  // Enrich features — normalise v2 shape to the flat shape App.jsx expects
+  const features = rawFeatures.map(f => {
+    const rels = f.relationships?.data ?? [];
 
-  const sortedReleases = [...releases].sort((a, b) => {
-    const da = a.startDate && a.startDate !== "none" ? new Date(a.startDate) : Infinity;
-    const db = b.startDate && b.startDate !== "none" ? new Date(b.startDate) : Infinity;
-    return da - db;
+    // Release: first link→release relationship
+    const releaseRel = rels.find(r => r.type === "link" && r.target?.type === "release");
+
+    // Objectives: all link→objective relationships, resolved to names
+    const _objectives = rels
+      .filter(r => r.type === "link" && r.target?.type === "objective")
+      .map(r => objectiveNameMap[r.target.id])
+      .filter(Boolean);
+
+    // CVP: HTML string — strip tags
+    let _cvp = f.fields?.[CVP_FIELD_ID] ?? null;
+    if (_cvp) {
+      _cvp = _cvp.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim() || null;
+    }
+
+    return {
+      id: f.id,
+      name: f.fields?.name ?? "",
+      status: f.fields?.status ?? null,        // { id, name } — same shape as v1
+      archived: f.fields?.archived ?? false,
+      links: f.links ?? {},                     // { html, self }
+      _releaseId: releaseRel?.target?.id ?? null,
+      _team: f.fields?.teams?.[0]?.name ?? null,
+      _cvp,
+      _clientFacing: f.fields?.[CLIENT_FACING_FIELD_ID]?.name ?? null,
+      _objectives,
+    };
   });
 
-  return { releases: sortedReleases, features: enriched, objectives };
+  // Normalise and sort releases
+  const releases = rawReleases
+    .map(r => ({
+      id: r.id,
+      name: r.fields?.name ?? "",
+      // v2 date may be under timeframe or directly on fields
+      startDate: r.fields?.timeframe?.startDate ?? r.fields?.startDate ?? null,
+      archived: r.fields?.archived ?? false,
+    }))
+    .sort((a, b) => {
+      const da = a.startDate && a.startDate !== "none" ? new Date(a.startDate) : Infinity;
+      const db = b.startDate && b.startDate !== "none" ? new Date(b.startDate) : Infinity;
+      return da - db;
+    });
+
+  console.log(`Loaded ${features.length} features, ${releases.length} releases, ${objectives.length} objectives`);
+  return { releases, features, objectives };
 }
 
 // ─── Hook ─────────────────────────────────────────────────────────────────────
@@ -272,14 +149,14 @@ export function useProductBoard() {
   });
 
   const load = useCallback(async () => {
-    setState({ status: "loading", releases: [], features: [], error: null, progress: "Connecting..." });
+    setState({ status: "loading", releases: [], features: [], objectives: [], error: null, progress: "Connecting..." });
     try {
       const { releases, features, objectives } = await loadAll((msg) =>
         setState((s) => ({ ...s, progress: msg }))
       );
       setState({ status: "success", releases, features, objectives, error: null, progress: "" });
     } catch (err) {
-      setState({ status: "error", releases: [], features: [], error: err.message, progress: "" });
+      setState({ status: "error", releases: [], features: [], objectives: [], error: err.message, progress: "" });
     }
   }, []);
 
