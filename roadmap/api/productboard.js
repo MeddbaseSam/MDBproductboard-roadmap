@@ -40,7 +40,11 @@ module.exports = async (req, res) => {
     return;
   }
 
-  console.log(`Proxying: GET https://${PB_API_HOST}${pbPath}`);
+  // Allow ?xv=2 on the proxy URL to switch the API version (for testing v2)
+  const xvMatch = rawUrl.match(/[?&]xv=(\d+)/);
+  const pbVersion = xvMatch ? xvMatch[1] : "1";
+
+  console.log(`Proxying: GET https://${PB_API_HOST}${pbPath} (X-Version: ${pbVersion})`);
 
   await new Promise((resolve) => {
     const options = {
@@ -49,7 +53,7 @@ module.exports = async (req, res) => {
       method: "GET",
       headers: {
         "Authorization": `Bearer ${apiToken}`,
-        "X-Version": "1",
+        "X-Version": pbVersion,
         "Accept": "application/json",
       },
     };
